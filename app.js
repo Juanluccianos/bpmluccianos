@@ -1,5 +1,5 @@
 /* =============================================================================
- *  Monitoreo BPM — Lucciano's (frontend)
+ *  Monitoreo BPM / POES — Lucciano's (frontend)
  *  Registro CAL-MN-05-REG-01.01 (Monitoreo BPM / POES · Planta Helados), digital.
  *  Vanilla JS, sin build. Habla con el Worker bpm-api (window.BPM_API).
  *  Rutas por hash: #/inicio, #/nueva, #/analisis, #/historial, #/inspeccion/ID, #/config, #/guia, #/cuenta
@@ -35,14 +35,15 @@ const API = (() => {
 const PORTAL = 'https://herramientas.luccianos.com.ar';
 const ACCESO_API = 'https://acceso-api.lucciano-viaticos.workers.dev';
 const ACCESO_APP = 'bpm';
-const REGISTRO = 'CAL-MN-05-REG-01.01 · Rev. 10';
 
 const S = {
   token: null, user: null, ro: false, render: null, instalar: null,
   fa: null,       // filtros de Análisis
   fh: null,       // filtros de Historial
   paso: 0,        // paso de la inspección en curso
+  vistos: new Map(), // inspecciones ya traídas (el detalle abre al instante y se actualiza de fondo)
 };
+function recordar(lista) { (lista || []).forEach(i => { if (i && i.id) S.vistos.set(Number(i.id), i); }); if (S.vistos.size > 3000) S.vistos.clear(); }
 try { S.token = localStorage.getItem('bpm_token'); } catch { /* sin storage */ }
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -59,11 +60,26 @@ const CATS = [
   { n: 'Instalaciones', items: [['I1', 'Canaletas portacables'], ['I2', 'Conductos de aire'], ['I3', 'Columnas'], ['I4', 'Estantes'], ['I5', 'Paredes'], ['I6', 'Piletas de lavado'], ['I7', 'Pisos / Desagües'], ['I8', 'Puertas'], ['I9', 'Vidrios']] },
   { n: 'Orden general', items: [['O1', 'Almacenamiento intermedio'], ['O2', 'Cámara de refrigeración'], ['O3', 'Elaboración pastas'], ['O4', 'Filtro sanitario'], ['O5', 'Sala de envasado'], ['O6', 'Sala de elaboración'], ['O7', 'Sala de lavado'], ['O8', 'Sala de pasteurización'], ['O9', 'Vestuarios']] },
 ];
-const ITEM = {};
-CATS.forEach(c => c.items.forEach(([code, name]) => { ITEM[code] = { code, name, cat: c.n }; }));
-const ORDEN = Object.keys(ITEM);
+// Sectores (Planta Helados y los que se sumen): cada uno con su registro y su checklist. Llegan de /api/yo;
+// mientras tanto se usa la planta de helados. El elegido queda en S.sector y se cambia arriba a la derecha.
+let SECTORES = [{ id: 'helados', nombre: 'Planta Helados', registro: 'CAL-MN-05-REG-01.01 · Rev. 10', cats: CATS }];
+const secCache = new Map();
+function secDe(id) {
+  const sc = SECTORES.find(x => x.id === id) || SECTORES[0];
+  if (!secCache.has(sc.id + sc.cats.length)) {
+    const item = {};
+    sc.cats.forEach(c => c.items.forEach(([code, name]) => { item[code] = { code, name, cat: c.n }; }));
+    secCache.set(sc.id + sc.cats.length, { ...sc, item, orden: Object.keys(item), pasos: ['Datos', ...sc.cats.map(c => c.n), 'Cierre'] });
+  }
+  return secCache.get(sc.id + sc.cats.length);
+}
+const SEC = () => secDe(S.sector);
+try { S.sector = localStorage.getItem('bpm_sector') || 'helados'; } catch { S.sector = 'helados'; }
+function ponerSectores(lista) {
+  if (Array.isArray(lista) && lista.length) { SECTORES = lista; secCache.clear(); }
+  if (!SECTORES.some(x => x.id === S.sector)) S.sector = SECTORES[0].id;
+}
 const MOM = { 'Pre-O': 'Pre-operacional', 'Op': 'Operacional' };
-const PASOS = ['Datos', ...CATS.map(c => c.n), 'Cierre'];
 
 function toast(msg, error = false) {
   const t = $('#toast');
@@ -97,7 +113,8 @@ function redibujoSuave(dibujar) {
 
 /* ---- Pantallas rápidas: el inicio y la salud muestran al instante lo último que se vio y se actualizan solas
    de fondo (si llegó algo nuevo, la pantalla se vuelve a dibujar). Se guarda en este navegador, por persona. ---- */
-const RAPIDAS = /^\/api\/(tablero|salud)(\?|$)/;
+// TODAS las pantallas abren al instante con lo último guardado y se actualizan de fondo (menos las fotos, que se guardan aparte)
+const RAPIDAS = /^\/api\/(?!fotos\/)/;
 const RAPIDA_FRESCA_MS = 15000;
 const rapidaEnCurso = new Set();
 let rapidaRedibujo = null;
@@ -127,6 +144,17 @@ async function api(path, opts = {}) {
     }).catch(() => { /* sin conexión: queda lo guardado */ }).finally(() => rapidaEnCurso.delete(k));
   }
   return c.data;
+}
+
+// Precarga silenciosa: mientras se mira el Inicio, se trae de fondo lo que se abre después (Análisis e Historial),
+// así la primera vez que se entra ya está.
+function precargar() {
+  const ir = () => {
+    if (!S.token) return;
+    const F1 = S.fa || filtrosAnalisis(), F2 = S.fh || filtrosHistorial();
+    [urlLista(F1), urlLista(F2, { q: F2.q || '', limite: 500 })].forEach(u => api(u).then(r => recordar(r.inspecciones)).catch(() => null));
+  };
+  (window.requestIdleCallback || ((f) => setTimeout(f, 600)))(ir);
 }
 
 async function apiRed(path, { method = 'GET', body } = {}) {
@@ -228,6 +256,8 @@ const ICO = {
   grid: svgI('<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>'),
   phone: svgI('<rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/>'),
   clock: svgI('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'),
+  chev: svgI('<path d="m6 9 6 6 6-6"/>'),
+  factory: svgI('<path d="M2 20h20M4 20V10l5 3V10l5 3V6l6 3v11"/><path d="M8 17h2M14 17h2"/>'),
 };
 const iniciales = (s) => String(s || '?').replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(w => w && !/^(y|e|de|del|la|el|los|las)$/i.test(w)).slice(0, 2).map(w => w[0]).join('').toUpperCase() || '?';
 
@@ -289,7 +319,7 @@ async function canjearAcceso() {
 
 function vistaLogin() {
   $('#app').innerHTML = `<div class="login">
-    <div class="login-arte"><img src="logo-negro.png" alt="Lucciano's"><p class="login-sub">Monitoreo BPM</p>
+    <div class="login-arte"><img src="logo-negro.png" alt="Lucciano's"><p class="login-sub">Monitoreo BPM / POES</p>
       <div class="login-txt"><h2>El registro de BPM y POES de la planta, en el celular.</h2><p>Se marca √ o X en cada ítem; cada X lleva su defecto, la acción correctiva y fotos. Después se ve qué se repite más.</p></div>
       <div class="pasos"><span>${ICO.checklist}Se recorre</span><span>${ICO.camera}Se documenta</span><span>${ICO.chart}Se analiza</span></div></div>
     <div class="login-form"><div class="caja">
@@ -320,7 +350,7 @@ function shell(ruta) {
   const it = (k, ic, t, cnt = '') => `<a href="#/${k}" class="${k === a ? 'activo' : ''}" ${k === a ? 'aria-current="page"' : ''}>${ICO[ic]}<span>${t}</span>${cnt}</a>`;
   return `<div class="app">
     <aside class="side">
-      <a class="brand" href="${rutaInicial()}"><img src="logo-negro.png" alt="Lucciano's"><span>Monitoreo BPM</span></a>
+      <a class="brand" href="${rutaInicial()}"><img src="logo-negro.png" alt="Lucciano's"><span>Monitoreo BPM / POES</span></a>
       <nav class="nav" aria-label="Secciones">
         <div class="grp-t">Trabajo</div>
         ${it('inicio', 'home', 'Inicio')}
@@ -340,8 +370,8 @@ function shell(ruta) {
       <header class="top"><img class="marca-m" src="logo-negro.png" alt="Lucciano's"><div class="crumbs">${ruta.miga}</div>
         <label class="buscar">${ICO.search}<input id="buscar-global" placeholder="Buscar…" aria-label="Buscar en el historial (Ctrl K)" title="Buscar defecto, acción o persona (Ctrl K)"></label>
         ${S.ro ? '<span class="tag">Solo consulta</span>' : ''}
-        <button class="ibtn" id="b-actualizar" title="Actualizar" aria-label="Actualizar">${ICO.refresh}</button></header>
-      <main id="vista" class="entra"><div class="vacio"><span class="cargando"></span></div></main>
+        ${selectorSector()}<button class="ibtn" id="b-actualizar" title="Actualizar" aria-label="Actualizar">${ICO.refresh}</button></header>
+      <main id="vista"><div class="vacio"><span class="cargando"></span></div></main>
     </div></div>
     <nav class="mnav" aria-label="Secciones">
       <a href="#/inicio" class="${a === 'inicio' ? 'activo' : ''}">${ICO.home}Inicio</a>
@@ -349,6 +379,37 @@ function shell(ruta) {
       <a href="#/analisis" class="${a === 'analisis' ? 'activo' : ''}">${ICO.chart}Análisis</a>
       <a href="#/historial" class="${a === 'historial' || a === 'detalle' ? 'activo' : ''}">${ICO.hist}Historial</a>
     </nav>`;
+}
+
+// ---- Selector de sector (arriba, botón verde y lista, como el de sociedades de Facturas) ----
+function selectorSector() {
+  const act = SEC();
+  return `<div class="soc-sel" id="soc-sel"><button type="button" class="soc-btn" aria-haspopup="listbox" aria-expanded="false" title="Sector que estás monitoreando">
+      <span class="soc-ic">${ICO.factory}</span><span class="soc-nom">${esc(act.nombre)}</span><span class="soc-ch">${ICO.chev}</span></button>
+    <div class="soc-pan" role="listbox" hidden><div class="soc-g">Sectores</div>${SECTORES.map(x => `<button type="button" class="soc-op ${x.id === S.sector ? 'sel' : ''}" role="option" aria-selected="${x.id === S.sector}" data-sector="${esc(x.id)}">
+        <span class="soc-av">${ICO.factory}</span><span class="soc-t">${esc(x.nombre)}<small>${esc(x.registro || '')}</small></span><span class="soc-ok">${ICO.check}</span></button>`).join('')}
+      ${SECTORES.length < 2 ? '<p class="soc-nota">Cuando se sumen otros sectores van a aparecer acá, cada uno con su checklist.</p>' : ''}</div></div>`;
+}
+function elegirSector(id) {
+  S.sector = id; S.paso = 0;
+  try { localStorage.setItem('bpm_sector', id); } catch { /* sin storage */ }
+  const ruta = /^#\/(inicio|nueva|analisis|historial)$/.test(location.hash) ? location.hash : '#/inicio';
+  if (location.hash === ruta) router(); else location.hash = ruta;
+}
+function conectarSector() {
+  const w = $('#soc-sel');
+  if (!w) return;
+  const btn = $('.soc-btn', w), pan = $('.soc-pan', w);
+  const cerrar = () => { pan.hidden = true; btn.setAttribute('aria-expanded', 'false'); document.removeEventListener('mousedown', fuera, true); document.removeEventListener('keydown', tecla, true); };
+  const fuera = (e) => { if (!w.contains(e.target)) cerrar(); };
+  const tecla = (e) => { if (e.key === 'Escape') { cerrar(); btn.focus(); } };
+  btn.onclick = () => {
+    if (!pan.hidden) return cerrar();
+    pan.hidden = false; btn.setAttribute('aria-expanded', 'true');
+    document.addEventListener('mousedown', fuera, true); document.addEventListener('keydown', tecla, true);
+    ($('.soc-op.sel', pan) || $('.soc-op', pan))?.focus();
+  };
+  $$('.soc-op', pan).forEach(o => o.onclick = () => { cerrar(); if (o.dataset.sector !== S.sector) elegirSector(o.dataset.sector); });
 }
 
 let ultimoTablero = null;
@@ -363,7 +424,16 @@ async function router() {
   let r = RUTAS.find(x => x.re.test(h));
   if (!r || (r.admin && !esAdmin())) { h = rutaInicial(); history.replaceState(null, '', location.pathname + location.search + h); r = RUTAS.find(x => x.re.test(h)); }
   const m = h.match(r.re) || [];
-  $('#app').innerHTML = shell(r);
+  const clave = [S.user.id, S.user.rol, S.ro, S.sector, SECTORES.length].join('|');
+  if (S.marco !== clave || !$('#vista')) {
+    $('#app').innerHTML = shell(r);
+    S.marco = clave;
+    conectarSector();
+  } else {
+    // mismo marco: se marca la sección y se cambia la ruta de arriba, sin pantallazo
+    $$('.side .nav a, .mnav a').forEach(a => { const on = a.getAttribute('href') === '#/' + r.nav; a.classList.toggle('activo', on); on ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'); });
+    const cr = $('header.top .crumbs'); if (cr) cr.innerHTML = r.miga;
+  }
   $('#b-actualizar').onclick = actualizar;
   $('#b-tema').onclick = alternarTema;
   const bg = $('#buscar-global');
@@ -375,7 +445,8 @@ async function router() {
     if (location.hash === '#/historial') router(); else location.hash = '#/historial';
   };
   S.render = null;
-  window.scrollTo(0, 0);
+  const redibujo = document.documentElement.classList.contains('redibujo-suave');
+  if (!redibujo) window.scrollTo(0, 0);
   try { await r.v($('#vista'), ...m.slice(1)); pintarContadores(); }
   catch (e) {
     if (S.token && $('#vista')) {
@@ -392,6 +463,8 @@ async function actualizar() {
     const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : null;
     if (reg) { await reg.update().catch(() => null); if (reg.waiting || reg.installing) { location.reload(); return; } }
     try { const pre = rapidaClave(''); Object.keys(localStorage).filter(k => k.startsWith(pre)).forEach(k => localStorage.removeItem(k)); } catch (e) { /* sin storage */ }
+    S.vistos.clear();
+    const y = await api('/api/yo'); S.user = y.usuario; S.ro = !!y.usuario.solo_lectura; ponerSectores(y.sectores);
     await router();
     toast('Actualizado');
   } catch (e) { toast(e.message, true); }
@@ -404,6 +477,7 @@ async function iniciar() {
   try {
     const r = await api('/api/yo');
     S.user = r.usuario; S.ro = !!r.usuario.solo_lectura;
+    ponerSectores(r.sectores);
   } catch (e) { if (S.token) { $('#app').innerHTML = `<div class="vacio"><span class="grande">No se pudo conectar</span>${esc(e.message)}<p><button class="btn btn-acento" onclick="location.reload()">Reintentar</button></p></div>`; } return; }
   if (!location.hash || !RUTAS.some(x => x.re.test(location.hash))) history.replaceState(null, '', location.pathname + location.search + rutaInicial());
   await router();
@@ -457,15 +531,18 @@ const miniFotos = (ids, quitar = null) => ids.map((id, i) => `<span class="ph es
 //  INICIO
 // ---------------------------------------------------------------------------
 async function vistaInicio(el) {
-  const t = await api('/api/tablero');
+  const sec = SEC();
+  const t = await api('/api/tablero?sector=' + sec.id);
   ultimoTablero = t;
+  recordar(t.ultimas);
+  precargar();
   const primerNombre = String(S.user.nombre || '').split(' ')[0];
   const hora = new Date().getHours();
   const saludo = hora < 13 ? 'Buen día' : hora < 20 ? 'Buenas tardes' : 'Buenas noches';
   const b = borrador();
   const conX = t.mes.n ? pct(t.mes.con_x / t.mes.n) : '—';
   const maxTop = t.top30.length ? t.top30[0].n : 1;
-  el.innerHTML = `<div class="encabezado"><div><h1>${saludo}${primerNombre ? ', ' + esc(primerNombre) : ''}</h1><p>${esc(diaSemana(hoy()))} · Monitoreo BPM / POES · Planta Helados</p></div>
+  el.innerHTML = `<div class="encabezado"><div><h1>${saludo}${primerNombre ? ', ' + esc(primerNombre) : ''}</h1><p>${esc(diaSemana(hoy()))} · ${esc(sec.nombre)} · registro ${esc(sec.registro)}</p></div>
       ${puedeCargar() ? `<div class="acciones"><a class="btn btn-acento btn-grande" href="#/nueva">${ICO.checklist}${b ? 'Seguir la inspección' : 'Nueva inspección'}</a></div>` : ''}</div>
     ${b && puedeCargar() ? `<a class="panel panel-pad aviso-borrador" href="#/nueva">${ICO.clock}<span><b>Tenés una inspección sin terminar</b> (${esc(fmtF(b.fecha))} · ${esc(MOM[b.momento] || 'sin momento')} · ${Object.keys(b.nc).length} X). Queda guardada en este dispositivo hasta que la guardes.</span>${ICO.arrow}</a>` : ''}
     <div class="kpis">
@@ -479,7 +556,7 @@ async function vistaInicio(el) {
         ${t.ultimas.length ? `<div class="lista-insp">${t.ultimas.map(filaInspeccion).join('')}</div>` : `<div class="vacio"><span class="grande">Todavía no hay inspecciones</span>${puedeCargar() ? 'Empezá por “Nueva inspección”.' : ''}</div>`}
       </div>
       <div class="panel"><div class="panel-titulo"><h2>Lo que más se repite</h2><span class="ayuda">Últimos 30 días</span></div>
-        ${t.top30.length ? `<div class="panel-pad top-x">${t.top30.map(x => `<div class="tx"><div class="tx-t"><span><b>${esc(x.code)}</b> ${esc(ITEM[x.code]?.name || '')}</span><b>${x.n}</b></div><div class="track"><i style="width:${x.n / maxTop * 100}%"></i></div></div>`).join('')}
+        ${t.top30.length ? `<div class="panel-pad top-x">${t.top30.map(x => `<div class="tx"><div class="tx-t"><span><b>${esc(x.code)}</b> ${esc(sec.item[x.code]?.name || '')}</span><b>${x.n}</b></div><div class="track"><i style="width:${x.n / maxTop * 100}%"></i></div></div>`).join('')}
           <a class="btn-link small" href="#/analisis">Ver el análisis completo</a></div>` : '<div class="vacio">Sin no conformidades en los últimos 30 días.</div>'}
       </div>
     </div>`;
@@ -496,7 +573,7 @@ function filaInspeccion(i) {
 // ---------------------------------------------------------------------------
 //  NUEVA INSPECCIÓN (por pasos; el borrador queda guardado en el dispositivo)
 // ---------------------------------------------------------------------------
-const claveBorrador = () => { let u = ''; try { u = localStorage.getItem('herr_uid') || ''; } catch { } return 'bpm_borrador:' + (u || S.user?.id || ''); };
+const claveBorrador = () => { let u = ''; try { u = localStorage.getItem('herr_uid') || ''; } catch { } return 'bpm_borrador:' + (u || S.user?.id || '') + ':' + S.sector; };
 function borrador() { try { const d = JSON.parse(localStorage.getItem(claveBorrador()) || 'null'); return d && d.nc ? d : null; } catch { return null; } }
 function guardarBorrador(f) { try { f ? localStorage.setItem(claveBorrador(), JSON.stringify(f)) : localStorage.removeItem(claveBorrador()); } catch { } }
 function borradorNuevo() {
@@ -509,8 +586,9 @@ async function vistaNueva(el) {
   if (!puedeCargar()) { el.innerHTML = '<div class="panel panel-pad"><h2>Solo consulta</h2><p class="muted">Con tu acceso podés ver las inspecciones, pero no cargar nuevas.</p></div>'; return; }
   let f = borrador();
   if (!f) { f = borradorNuevo(); guardarBorrador(f); S.paso = 0; }
+  const sec = SEC(), CATS = sec.cats, ITEM = sec.item, ORDEN = sec.orden, PASOS = sec.pasos;
   if (S.paso >= PASOS.length) S.paso = 0;
-  el.innerHTML = `<div class="encabezado enc-insp"><div><h1>Nueva inspección</h1><p>${REGISTRO} · Aceptable √ · No aceptable X. Lo que no marques con X queda como aceptable.</p></div>
+  el.innerHTML = `<div class="encabezado enc-insp"><div><h1>Nueva inspección</h1><p>${esc(sec.nombre)} · ${esc(sec.registro)} · Aceptable √ · No aceptable X. Lo que no marques con X queda como aceptable.</p></div>
       <div class="acciones"><button class="btn btn-ghost" id="b-descartar">${ICO.trash}Descartar</button></div></div>
     <div class="pasos-insp" id="pasos" role="tablist"></div>
     <div id="paso"></div>
@@ -621,7 +699,7 @@ async function vistaNueva(el) {
       try {
         const { blob, mime } = await comprimir(file);
         const b64 = await aBase64(blob);
-        const r = await api('/api/fotos', { method: 'POST', body: { b64, mime, codigo: code } });
+        const r = await api('/api/fotos', { method: 'POST', body: { b64, mime, codigo: code, sector: sec.id } });
         fotoURL.set(r.id, Promise.resolve(URL.createObjectURL(blob)));
         const vv = f.nc[code]; if (vv) vv.fotos.push(r.id);
         guardarBorrador(f);
@@ -637,8 +715,9 @@ async function vistaNueva(el) {
     if (subiendo) { toast('Esperá a que terminen de subir las fotos', true); return; }
     await conBoton(btn, async () => {
       const nc = ORDEN.filter(k => f.nc[k]).map(k => ({ code: k, obs: f.nc[k].obs.trim(), acc: f.nc[k].acc.trim(), fotos: f.nc[k].fotos }));
-      const r = await api('/api/inspecciones', { method: 'POST', body: { clave: f.clave, fecha: f.fecha, hora: f.hora, momento: f.momento, monitoreo: f.monitoreo.trim(), verifico: f.verifico.trim(), nc } });
+      const r = await api('/api/inspecciones', { method: 'POST', body: { sector: sec.id, clave: f.clave, fecha: f.fecha, hora: f.hora, momento: f.momento, monitoreo: f.monitoreo.trim(), verifico: f.verifico.trim(), nc } });
       guardarBorrador(null); S.paso = 0;
+      recordar([r.inspeccion]);
       toast('Inspección guardada' + (nc.length ? ` con ${nc.length} no conformidad${nc.length > 1 ? 'es' : ''}` : ''));
       location.hash = '#/inspeccion/' + r.inspeccion.id;
     });
@@ -666,8 +745,10 @@ function aBase64(blob) { return new Promise((res, rej) => { const r = new FileRe
 //  ANÁLISIS (Pareto, por categoría y por semana)
 // ---------------------------------------------------------------------------
 function filtrosAnalisis() { return { desde: diaAR(-30), hasta: hoy(), momento: '', preset: '30' }; }
+const urlLista = (F, extra = {}) => '/api/inspecciones?' + new URLSearchParams({ sector: S.sector, desde: F.desde || '', hasta: F.hasta || '', momento: F.momento || '', ...extra });
 async function vistaAnalisis(el) {
   const F = S.fa || (S.fa = filtrosAnalisis());
+  const sec = SEC(), CATS = sec.cats, ITEM = sec.item, ORDEN = sec.orden;
   el.innerHTML = `<div class="encabezado"><div><h1>Análisis</h1><p>Qué ítems se marcan con X más seguido. Atacando los primeros del ranking se resuelve la mayor parte.</p></div>
       <div class="acciones"><button class="btn" id="b-csv">${ICO.download}Bajar a Excel</button></div></div>
     <div class="panel" style="margin-bottom:16px"><div class="filtros">
@@ -679,9 +760,8 @@ async function vistaAnalisis(el) {
     <div id="ana"><div class="vacio"><span class="cargando"></span></div></div>`;
   let filas = [];
   const cargar = async () => {
-    const qs = new URLSearchParams({ desde: F.desde || '', hasta: F.hasta || '', momento: F.momento });
-    const r = await api('/api/inspecciones?' + qs);
-    filas = r.inspecciones;
+    const r = await api(urlLista(F));
+    filas = r.inspecciones; recordar(filas);
     pintar(r.hay_mas);
   };
   const pintar = (hayMas) => {
@@ -771,9 +851,8 @@ async function vistaHistorial(el) {
     $$('[data-ir]', $('#h-res')).forEach(tr => tr.onclick = () => { location.hash = '#/inspeccion/' + tr.dataset.ir; });
   };
   const cargar = async () => {
-    const qs = new URLSearchParams({ desde: F.desde || '', hasta: F.hasta || '', momento: F.momento, q: F.q, limite: 500 });
-    const r = await api('/api/inspecciones?' + qs);
-    filas = r.inspecciones; pintar(r.hay_mas);
+    const r = await api(urlLista(F, { q: F.q || '', limite: 500 }));
+    filas = r.inspecciones; recordar(filas); pintar(r.hay_mas);
   };
   const cambio = () => {
     F.q = $('#h-q').value.trim(); F.desde = $('#h-d').value; F.hasta = $('#h-h').value; F.momento = $('#h-m').value;
@@ -792,10 +871,10 @@ async function vistaHistorial(el) {
 //  DETALLE de una inspección
 // ---------------------------------------------------------------------------
 async function vistaDetalle(el, id) {
-  const { inspeccion: i } = await api('/api/inspecciones/' + id);
   const pintar = (i) => {
+    const sec = secDe(i.sector), ITEM = sec.item, ORDEN = sec.orden;
     el.innerHTML = `<div class="encabezado"><div><a class="btn-link small volver" href="#/historial">${ICO.back}Historial</a>
-        <h1>Inspección del ${esc(fmtF(i.fecha))}</h1><p>${esc(diaSemana(i.fecha))}${i.hora ? ' · ' + esc(i.hora) : ''} · ${esc(MOM[i.momento] || i.momento)} · monitoreó ${esc(i.monitoreo)}</p></div>
+        <h1>Inspección del ${esc(fmtF(i.fecha))}</h1><p>${SECTORES.length > 1 ? esc(sec.nombre) + ' · ' : ''}${esc(diaSemana(i.fecha))}${i.hora ? ' · ' + esc(i.hora) : ''} · ${esc(MOM[i.momento] || i.momento)} · monitoreó ${esc(i.monitoreo)}</p></div>
         <div class="acciones">
           <button class="btn" id="b-wpp">${ICO.copy}Copiar para WhatsApp</button>
           ${esAdmin() && !S.ro ? `<button class="btn ${i.verificado_por ? '' : 'btn-negro'}" id="b-verif">${ICO.shield}${i.verificado_por ? 'Quitar verificación' : 'Marcar verificada'}</button>
@@ -822,18 +901,30 @@ async function vistaDetalle(el, id) {
       } catch (err) { toast(err.message, true); }
     };
     const bv = $('#b-verif');
-    if (bv) bv.onclick = () => conBoton(bv, async () => { const r = await api(`/api/inspecciones/${i.id}/verificar`, { method: 'POST', body: { quitar: !!i.verificado_por } }); toast(r.inspeccion.verificado_por ? 'Inspección verificada' : 'Verificación quitada'); if (ultimoTablero) { ultimoTablero.sin_verificar = Math.max(0, (ultimoTablero.sin_verificar || 0) + (r.inspeccion.verificado_por ? -1 : 1)); pintarContadores(); } pintar(r.inspeccion); });
+    if (bv) bv.onclick = () => conBoton(bv, async () => { const r = await api(`/api/inspecciones/${i.id}/verificar`, { method: 'POST', body: { quitar: !!i.verificado_por } }); recordar([r.inspeccion]); toast(r.inspeccion.verificado_por ? 'Inspección verificada' : 'Verificación quitada'); if (ultimoTablero) { ultimoTablero.sin_verificar = Math.max(0, (ultimoTablero.sin_verificar || 0) + (r.inspeccion.verificado_por ? -1 : 1)); pintarContadores(); } pintar(r.inspeccion); });
     const bb = $('#b-borrar');
     if (bb) bb.onclick = async () => {
       if (!(await confirmar(`Se borra la inspección del ${fmtF(i.fecha)} de ${i.monitoreo}${i.n_nc ? ` con sus ${i.n_nc} no conformidades` : ''}. Las fotos van a la papelera de Drive. No se puede deshacer.`, { boton: 'Borrar', peligro: true }))) return;
-      try { await api('/api/inspecciones/' + i.id, { method: 'DELETE' }); toast('Inspección borrada'); location.hash = '#/historial'; } catch (err) { toast(err.message, true); }
+      try { await api('/api/inspecciones/' + i.id, { method: 'DELETE' }); S.vistos.delete(Number(i.id)); toast('Inspección borrada'); location.hash = '#/historial'; } catch (err) { toast(err.message, true); }
     };
   };
-  pintar(i);
+  const visto = S.vistos.get(Number(id));
+  if (visto) {
+    pintar(visto);
+    api('/api/inspecciones/' + id, { raw: true }).then(r => {
+      if (location.hash !== '#/inspeccion/' + id) return;
+      if (JSON.stringify(r.inspeccion) !== JSON.stringify(visto)) { recordar([r.inspeccion]); redibujoSuave(() => pintar(r.inspeccion)); }
+    }).catch(() => null);
+    return;
+  }
+  const { inspeccion } = await api('/api/inspecciones/' + id);
+  recordar([inspeccion]);
+  pintar(inspeccion);
 }
 
 async function copiarWhatsApp(i) {
-  const l = [`*MONITOREO BPM / POES · PLANTA HELADOS*`, `${fmtF(i.fecha)} ${i.hora || ''} · ${MOM[i.momento] || i.momento} · ${i.monitoreo}`, ''];
+  const ITEM = secDe(i.sector).item;
+  const l = [`*MONITOREO BPM / POES · ${secDe(i.sector).nombre.toUpperCase()}*`, `${fmtF(i.fecha)} ${i.hora || ''} · ${MOM[i.momento] || i.momento} · ${i.monitoreo}`, ''];
   if (!i.n_nc) l.push('✅ Todos los ítems aceptables');
   i.nc.forEach(x => {
     l.push(`❌ *${x.code} ${ITEM[x.code]?.name || ''}* (${ITEM[x.code]?.cat || ''})`);
@@ -852,9 +943,10 @@ async function copiarWhatsApp(i) {
 function exportarCSV(lista) {
   if (!lista.length) return toast('No hay inspecciones para bajar', true);
   const q = (v) => '"' + String(v ?? '').replace(/"/g, '""') + '"';
-  const filas = [['Fecha', 'Hora', 'Momento', 'Monitoreó', 'Verificó', 'Categoría', 'Código', 'Ítem', 'Observación', 'Acción correctiva', 'Fotos'].map(q).join(';')];
+  const filas = [['Sector', 'Fecha', 'Hora', 'Momento', 'Monitoreó', 'Verificó', 'Categoría', 'Código', 'Ítem', 'Observación', 'Acción correctiva', 'Fotos'].map(q).join(';')];
   lista.forEach(r => {
-    const base = [fmtF(r.fecha), r.hora, MOM[r.momento] || r.momento, r.monitoreo, r.verificado_por || r.verifico];
+    const ITEM = secDe(r.sector).item;
+    const base = [secDe(r.sector).nombre, fmtF(r.fecha), r.hora, MOM[r.momento] || r.momento, r.monitoreo, r.verificado_por || r.verifico];
     if (!r.nc.length) filas.push([...base, '', '', 'Sin no conformidades', '', '', 0].map(q).join(';'));
     r.nc.forEach(x => { const it = ITEM[x.code] || { cat: '', name: x.code }; filas.push([...base, it.cat, x.code, it.name, x.obs, x.acc, x.fotos.length].map(q).join(';')); });
   });
@@ -891,11 +983,12 @@ async function vistaConfig(el) {
 //  Guía de uso y Mi cuenta (igual que en el resto de las Herramientas)
 // ---------------------------------------------------------------------------
 async function vistaGuia(el) {
-  el.innerHTML = `<div class="encabezado"><div><h1>Guía de uso</h1><p>Cómo se carga el registro ${REGISTRO} y cómo se lee el análisis.</p></div></div>
+  el.innerHTML = `<div class="encabezado"><div><h1>Guía de uso</h1><p>Cómo se carga el registro ${esc(SEC().registro)} y cómo se lee el análisis.</p></div></div>
     <div class="dos"><div class="panel panel-pad guia-txt">
       <h2 style="margin-bottom:10px">Cargar una inspección</h2>
       <p><b>1. Datos.</b> Fecha, hora, quién monitoreó y el momento: <b>pre-operacional</b> (antes de comenzar) u <b>operacional</b> (durante la jornada).</p>
-      <p><b>2. Recorrida.</b> Pasás por las 5 categorías (Personal, Equipos, Elementos laborales, Instalaciones y Orden general). Todo arranca en √; tocás el botón de lo que no cumple y pasa a <b>X</b>.</p>
+      <p><b>Sector.</b> Arriba a la derecha elegís el sector (hoy, Planta Helados). Cada sector tiene su checklist, su análisis y su historial.</p>
+      <p><b>2. Recorrida.</b> Pasás por las categorías del registro (en la planta de helados: Personal, Equipos, Elementos laborales, Instalaciones y Orden general). Todo arranca en √; tocás el botón de lo que no cumple y pasa a <b>X</b>.</p>
       <p><b>3. Cada X</b> lleva el defecto, la acción correctiva y, si querés, fotos (se sacan con la cámara del celular y se guardan en Google Drive).</p>
       <p><b>4. Cierre.</b> Revisás el resumen y tocás “Guardar inspección”. Mientras no la guardes, queda en el celular: podés cerrar la app y seguir después.</p>
     </div><div class="panel panel-pad guia-txt">
@@ -906,6 +999,57 @@ async function vistaGuia(el) {
     </div></div>
     <div class="panel panel-pad guia-txt" style="margin-top:16px"><p><b>Buscar:</b> <kbd>Ctrl</kbd> <kbd>K</kbd> desde cualquier pantalla (defecto, acción o persona). <b>¿Dudas?</b> Escribile a la Líder de Calidad.</p></div>`;
 }
+
+// ---------------------------------------------------------------------------
+//  Calendario propio para los campos de fecha (el del navegador no respeta la letra ni los colores del sistema).
+//  En la compu reemplaza al nativo; en el celular se deja el del teléfono, que es más cómodo.
+// ---------------------------------------------------------------------------
+const CAL_MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+function cerrarCalendario() { $('#cal-pop')?.remove(); document.removeEventListener('mousedown', calFuera, true); window.removeEventListener('scroll', cerrarCalendario, true); window.removeEventListener('resize', cerrarCalendario); }
+function calFuera(e) { if (!e.target.closest('#cal-pop') && !e.target.closest('input[type="date"]')) cerrarCalendario(); }
+function abrirCalendario(inp) {
+  cerrarCalendario();
+  const hoy = new Date().toLocaleDateString('sv-SE');
+  const sel = /^\d{4}-\d{2}-\d{2}$/.test(inp.value) ? inp.value : '';
+  let ver = new Date((sel || hoy).slice(0, 7) + '-01T12:00:00');
+  const pop = document.createElement('div');
+  pop.id = 'cal-pop'; pop.className = 'cal-pop'; pop.setAttribute('role', 'dialog'); pop.setAttribute('aria-label', 'Elegir fecha');
+  document.body.appendChild(pop);
+  const fuera = (iso) => (inp.min && iso < inp.min) || (inp.max && iso > inp.max);
+  const elegir = (iso) => { inp.value = iso; inp.dispatchEvent(new Event('input', { bubbles: true })); inp.dispatchEvent(new Event('change', { bubbles: true })); cerrarCalendario(); inp.focus(); };
+  const pintar = () => {
+    const y = ver.getFullYear(), m = ver.getMonth();
+    const ini = new Date(y, m, 1, 12), corr = (ini.getDay() + 6) % 7;   // la semana empieza el lunes
+    const dias = [];
+    for (let i = 0; i < 42; i++) { const d = new Date(y, m, 1 - corr + i, 12); dias.push(d); }
+    pop.innerHTML = `<div class="cal-cab"><button type="button" class="cal-nav" data-n="-1" aria-label="Mes anterior">‹</button><b>${CAL_MESES[m]} ${y}</b><button type="button" class="cal-nav" data-n="1" aria-label="Mes siguiente">›</button></div>
+      <div class="cal-sem">${['lu', 'ma', 'mi', 'ju', 'vi', 'sá', 'do'].map(d => `<span>${d}</span>`).join('')}</div>
+      <div class="cal-dias">${dias.map(d => { const iso = d.toLocaleDateString('sv-SE'); return `<button type="button" data-d="${iso}" class="${d.getMonth() !== m ? 'otro' : ''} ${iso === hoy ? 'hoy' : ''} ${iso === sel ? 'sel' : ''}" ${fuera(iso) ? 'disabled' : ''}>${d.getDate()}</button>`; }).join('')}</div>
+      <div class="cal-pie"><button type="button" class="btn-link" data-hoy ${fuera(hoy) ? 'disabled' : ''}>Hoy</button>${inp.required ? '' : '<button type="button" class="btn-link muted" data-borrar>Borrar</button>'}</div>`;
+    $$('.cal-nav', pop).forEach(b => b.onclick = () => { ver = new Date(ver.getFullYear(), ver.getMonth() + Number(b.dataset.n), 1, 12); pintar(); });
+    $$('[data-d]', pop).forEach(b => b.onclick = () => elegir(b.dataset.d));
+    const bh = $('[data-hoy]', pop); if (bh) bh.onclick = () => elegir(hoy);
+    const bb = $('[data-borrar]', pop); if (bb) bb.onclick = () => elegir('');
+  };
+  pintar();
+  const r = inp.getBoundingClientRect(), alto = pop.offsetHeight, ancho = pop.offsetWidth;
+  const arriba = r.bottom + alto + 8 > window.innerHeight && r.top - alto - 8 > 0;
+  pop.style.top = `${arriba ? r.top - alto - 6 : r.bottom + 6}px`;
+  pop.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - ancho - 8))}px`;
+  setTimeout(() => { document.addEventListener('mousedown', calFuera, true); window.addEventListener('scroll', cerrarCalendario, true); window.addEventListener('resize', cerrarCalendario); }, 0);
+}
+const CAL_PROPIO = window.matchMedia?.('(pointer: fine)').matches;
+document.addEventListener('click', (e) => {
+  if (!CAL_PROPIO) return;
+  const inp = e.target.closest?.('input[type="date"]');
+  if (!inp || inp.disabled || inp.readOnly) return;
+  e.preventDefault();
+  if ($('#cal-pop')) cerrarCalendario(); else abrirCalendario(inp);
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && $('#cal-pop')) { cerrarCalendario(); return; }
+  if (CAL_PROPIO && e.target.matches?.('input[type="date"]') && (e.key === 'F4' || (e.altKey && e.key === 'ArrowDown'))) { e.preventDefault(); abrirCalendario(e.target); }
+}, true);
 
 // ---- App instalable (celular) ----
 const esStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
@@ -989,7 +1133,7 @@ function saludHtml(bloques, pie = '') {
 if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => null));
 
 /* Marco común de Herramientas: botón negro "‹ Herramientas" arriba de la barra lateral y la ruta
-   "Herramientas / Monitoreo BPM / …" en la barra de arriba. No aparece para quien usa una sola app (operativos). */
+   "Herramientas / Monitoreo BPM / POES / …" en la barra de arriba. No aparece para quien usa una sola app (operativos). */
 (function marcoHerramientas() {
   try { if (localStorage.getItem('herr_portal') === '0') return; } catch (e) { /* sin storage */ }
   document.head.insertAdjacentHTML('beforeend', `<style id="herr-marco">
@@ -1011,7 +1155,7 @@ if ('serviceWorker' in navigator) window.addEventListener('load', () => navigato
       (br || s).insertAdjacentHTML(br ? 'afterend' : 'afterbegin', `<a class="herr-volver" href="https://herramientas.luccianos.com.ar" title="Volver a Herramientas">${FLECHA}<b>Herramientas</b>${GRILLA}</a>`);
     });
     document.querySelectorAll('header.top .crumbs').forEach(c => {
-      if (!c.querySelector('.herr-ruta')) c.insertAdjacentHTML('afterbegin', `<span class="herr-ruta"><a href="https://herramientas.luccianos.com.ar">Herramientas</a><i>/</i><span>Monitoreo BPM</span><i>/</i></span> `);
+      if (!c.querySelector('.herr-ruta')) c.insertAdjacentHTML('afterbegin', `<span class="herr-ruta"><a href="https://herramientas.luccianos.com.ar">Herramientas</a><i>/</i><span>Monitoreo BPM / POES</span><i>/</i></span> `);
     });
   };
   new MutationObserver(poner).observe(document.documentElement, { childList: true, subtree: true });
@@ -1021,7 +1165,7 @@ if ('serviceWorker' in navigator) window.addEventListener('load', () => navigato
 /* ---- Aviso de versión nueva (igual en todas las herramientas): si mientras la app está abierta se publica una
    versión nueva, aparece abajo "Hay una versión nueva" con el botón Actualizar. Se revisa cada 5 minutos y al volver a la pestaña. ---- */
 (function avisoVersionNueva() {
-  const APP = 'Monitoreo BPM', MODO = 'v', BUILD = '';   // BUILD = nombre de la versión de esta copia (el mismo que CACHE en sw.js)
+  const APP = 'Monitoreo BPM / POES', MODO = 'v', BUILD = '';   // BUILD = nombre de la versión de esta copia (el mismo que CACHE en sw.js)
   let mostrado = false, base = null;
   async function hayNueva() {
     if (MODO === 'v') {

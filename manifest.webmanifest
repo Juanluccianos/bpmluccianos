@@ -1,0 +1,18 @@
+{
+  "name": "Lucciano's · Monitoreo BPM",
+  "short_name": "BPM",
+  "description": "Monitoreo BPM / POES de la planta de helados (CAL-MN-05-REG-01.01)",
+  "lang": "es-AR",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#C68B52",
+  "theme_color": "#C68B52",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/maskable-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable" },
+    { "src": "icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

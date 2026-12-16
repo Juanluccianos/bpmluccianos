@@ -903,11 +903,21 @@ async function vistaDetalle(el, id) {
       } catch (err) { toast(err.message, true); }
     };
     const bv = $('#b-verif');
-    if (bv) bv.onclick = () => conBoton(bv, async () => { const r = await api(`/api/inspecciones/${i.id}/verificar`, { method: 'POST', body: { quitar: !!i.verificado_por } }); recordar([r.inspeccion]); toast(r.inspeccion.verificado_por ? 'Inspección verificada' : 'Verificación quitada'); if (ultimoTablero) { ultimoTablero.sin_verificar = Math.max(0, (ultimoTablero.sin_verificar || 0) + (r.inspeccion.verificado_por ? -1 : 1)); pintarContadores(); } pintar(r.inspeccion); });
+    // 2026-12-16: se ve verificada al instante; se guarda por detrás y vuelve atrás si falla
+    if (bv) bv.onclick = () => {
+      const quitar = !!i.verificado_por, antes = { ...i };
+      const opt = { ...i, verificado_por: quitar ? null : (S.user?.email || 'vos'), verificado_at: quitar ? null : new Date().toISOString() };
+      const delta = (v) => { if (ultimoTablero) { ultimoTablero.sin_verificar = Math.max(0, (ultimoTablero.sin_verificar || 0) + v); pintarContadores(); } };
+      pintar(opt); delta(quitar ? 1 : -1); toast(quitar ? 'Verificación quitada' : 'Inspección verificada');
+      api(`/api/inspecciones/${i.id}/verificar`, { method: 'POST', body: { quitar } })
+        .then(r => { recordar([r.inspeccion]); if ($('#b-verif')) pintar(r.inspeccion); })
+        .catch(e => { delta(quitar ? -1 : 1); if ($('#b-verif')) pintar(antes); toast('No se guardó: ' + e.message, true); });
+    };
     const bb = $('#b-borrar');
     if (bb) bb.onclick = async () => {
       if (!(await confirmar(`Se borra la inspección del ${fmtF(i.fecha)} de ${i.monitoreo}${i.n_nc ? ` con sus ${i.n_nc} no conformidades` : ''}. Las fotos van a la papelera de Drive. No se puede deshacer.`, { boton: 'Borrar', peligro: true }))) return;
-      try { await api('/api/inspecciones/' + i.id, { method: 'DELETE' }); S.vistos.delete(Number(i.id)); toast('Inspección borrada'); location.hash = '#/historial'; } catch (err) { toast(err.message, true); }
+      S.vistos.delete(Number(i.id)); toast('Inspección borrada'); location.hash = '#/historial';
+      api('/api/inspecciones/' + i.id, { method: 'DELETE' }).catch(err => toast('No se borró la inspección: ' + err.message, true));
     };
   };
   const visto = S.vistos.get(Number(id));

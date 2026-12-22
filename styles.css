@@ -1100,3 +1100,6 @@ html, body { touch-action: manipulation; }
   table.tcelu > tbody > tr > td > div, table.tcelu > tbody > tr > td > small, table.tcelu > tbody > tr > td > p { flex: 1 1 100%; }
   table.tcelu > tbody > tr > td > * { min-width: 0; }
 }
+
+/* Textos de encabezado y descripciones a todo el ancho (sin cortarse a media pantalla) */
+.encabezado p, .bienv p, .hero p, .cfg-row .d, .titular, .aviso-puesto { max-width: none; }
